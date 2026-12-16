@@ -16,8 +16,8 @@ fn run(home: &Path, args: &[&str]) -> Output {
     let o = command(home).args(args).output().unwrap();
     assert!(
         o.status.success(),
-        "{:?}: {}",
-        args,
+        "Shader Guard exited with {}: {}",
+        o.status,
         String::from_utf8_lossy(&o.stderr)
     );
     o
