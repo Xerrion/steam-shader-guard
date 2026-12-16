@@ -1,7 +1,10 @@
 //! Lossless text VDF scalar edits. Unrelated bytes are preserved.
 //! Map keys and lookup paths are ASCII case-insensitive, as in Steam KeyValues.
 use crate::{Result, fail};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Range};
+
+const MAX_DEPTH: usize = 64;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Value {
     Text(String),
@@ -14,11 +17,15 @@ struct Token {
     end: usize,
     quoted: bool,
 }
+struct Scalar {
+    key: Range<usize>,
+    value: Range<usize>,
+}
 pub struct Vdf {
     pub data: Value,
     text: String,
     sections: BTreeMap<Vec<String>, usize>,
-    scalars: BTreeMap<Vec<String>, (usize, usize)>,
+    scalars: BTreeMap<Vec<String>, Scalar>,
 }
 fn tokens(text: &str) -> Result<Vec<Token>> {
     let b = text.as_bytes();
@@ -106,7 +113,7 @@ impl Vdf {
         Ok(this)
     }
     fn section(&mut self, t: &[Token], i: &mut usize, path: Vec<String>) -> Result<Value> {
-        if path.len() > 64 {
+        if path.len() > MAX_DEPTH {
             return fail(
                 "A Steam file has more nested settings than this version can safely read.",
             );
@@ -138,7 +145,13 @@ impl Vdf {
             let parsed = if !value.quoted && value.text == "{" {
                 self.section(t, i, child)?
             } else if value.quoted {
-                self.scalars.insert(child, (key.start, value.end));
+                self.scalars.insert(
+                    child,
+                    Scalar {
+                        key: key.start..key.end,
+                        value: value.start..value.end,
+                    },
+                );
                 Value::Text(value.text.clone())
             } else {
                 return fail("A Steam setting has a value this version cannot safely read.");
@@ -169,79 +182,234 @@ impl Vdf {
             None
         }
     }
-    pub fn set(&self, path: &[&str], value: Option<&str>) -> Result<String> {
-        if path.is_empty() {
-            return fail("The tool could not identify the Steam setting to edit.");
-        }
-        if self.get(path).is_none() && value.is_none() {
+    pub fn into_text(self) -> String {
+        self.text
+    }
+
+    /// Apply distinct scalar edits to the original text. `None` removes a setting.
+    /// Reject ambiguous paths and validate the combined result before returning it.
+    pub fn set_many(&self, changes: &[(&[&str], Option<&str>)]) -> Result<String> {
+        if changes.is_empty() {
             return Ok(self.text.clone());
         }
+        let mut ordered = Vec::with_capacity(changes.len());
+        for &(path, value) in changes {
+            if path.len() > MAX_DEPTH + 1 {
+                return fail("The Steam setting to edit is nested too deeply.");
+            }
+            let key: Vec<_> = path.iter().map(|s| s.to_ascii_lowercase()).collect();
+            ordered.push((key, path, value));
+        }
+        ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        if ordered
+            .windows(2)
+            .any(|pair| pair[1].0.starts_with(&pair[0].0))
+        {
+            return fail("The requested Steam setting changes overlap.");
+        }
+
         let mut expected = self.data.clone();
-        let mut node = &mut expected;
-        for part in &path[..path.len() - 1] {
-            if let Value::Map(m) = node {
-                node = m
-                    .entry(part.to_ascii_lowercase())
-                    .or_insert_with(|| Value::Map(BTreeMap::new()));
-            } else {
+        let mut edits = Vec::new();
+        let mut additions = BTreeMap::<usize, Vec<Addition>>::new();
+        for (key, path, value) in ordered {
+            let (name, parent) = key
+                .split_last()
+                .ok_or("The tool could not identify the Steam setting to edit.")?;
+            if self.sections.contains_key(&key) {
                 return fail(
-                    "A Steam setting contains text where a group of settings was expected.",
+                    "A Steam setting contains a group of settings where text was expected.",
                 );
             }
-        }
-        if let Value::Map(m) = node {
+            let scalar = self.scalars.get(&key);
+            if scalar.is_none() && value.is_none() {
+                continue;
+            }
+            let fields = setting_group(&mut expected, parent)?;
             if let Some(value) = value {
-                m.insert(
-                    path[path.len() - 1].to_ascii_lowercase(),
-                    Value::Text(value.into()),
-                );
-            } else {
-                m.remove(&path[path.len() - 1].to_ascii_lowercase());
+                if matches!(fields.get(name), Some(Value::Text(old)) if old == value) {
+                    continue;
+                }
+                fields.insert(name.clone(), Value::Text(value.into()));
+                if let Some(span) = scalar {
+                    edits.push((span.value.clone(), Replacement::Quoted(value)));
+                } else {
+                    // Insert at the closest existing section's closing brace (or EOF).
+                    let mut depth = parent.len();
+                    while depth > 0 && !self.sections.contains_key(&parent[..depth]) {
+                        depth -= 1;
+                    }
+                    let at = self.sections[&parent[..depth]];
+                    additions.entry(at).or_default().push(Addition {
+                        path: &path[depth..],
+                        value,
+                    });
+                }
+            } else if let Some(span) = scalar {
+                fields.remove(name);
+                let gap = &self.text[span.key.end..span.value.start];
+                let comment = if gap.contains("//") { gap } else { "" };
+                edits.push((span.key.start..span.value.end, Replacement::Raw(comment)));
             }
-        } else {
-            return fail("The Steam setting to edit is inside an unexpected text value.");
         }
-        let key = path
-            .iter()
-            .map(|s| s.to_ascii_lowercase())
-            .collect::<Vec<_>>();
-        let quote = |v: &str| {
-            format!(
-                "\"{}\"",
-                v.replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\t', "\\t")
-            )
-        };
-        let mut replacement = value
-            .map(|v| format!("{}\t\t{}", quote(path[path.len() - 1]), quote(v)))
-            .unwrap_or_default();
-        let (start, end) = if let Some(pair) = self.scalars.get(&key) {
-            *pair
-        } else {
-            let mut parent = key[..key.len() - 1].to_vec();
-            while !self.sections.contains_key(&parent) {
-                let name = parent
-                    .pop()
-                    .ok_or("The tool could not find the main group of Steam settings.")?;
-                replacement = format!("{}\n{{\n{}\n}}", quote(&name), replacement);
+        for (at, group) in additions {
+            edits.push((at..at, Replacement::Insert(group)));
+        }
+        if edits.is_empty() {
+            return Ok(self.text.clone());
+        }
+        edits.sort_unstable_by_key(|(range, _)| range.start);
+        let mut new = String::with_capacity(self.text.len());
+        let mut cursor = 0;
+        for (range, replacement) in edits {
+            new.push_str(&self.text[cursor..range.start]);
+            match replacement {
+                Replacement::Quoted(value) => quote(&mut new, value),
+                Replacement::Raw(text) => new.push_str(text),
+                Replacement::Insert(group) => {
+                    new.push('\n');
+                    add_settings(&mut new, &group, 0);
+                }
             }
-            replacement = format!("\n{replacement}\n");
-            let p = self.sections[&parent];
-            (p, p)
-        };
-        let new = format!(
-            "{}{}{}",
-            &self.text[..start],
-            replacement,
-            &self.text[end..]
-        );
-        if Self::parse(new.clone())?.data != expected {
+            cursor = range.end;
+        }
+        new.push_str(&self.text[cursor..]);
+        let parsed = Self::parse(new)?;
+        if parsed.data != expected {
             return fail(
                 "Editing this game setting would change other Steam settings. The update was refused.",
             );
         }
-        Ok(new)
+        Ok(parsed.into_text())
+    }
+}
+
+fn setting_group<'a>(
+    node: &'a mut Value,
+    path: &[String],
+) -> Result<&'a mut BTreeMap<String, Value>> {
+    let Value::Map(fields) = node else {
+        return fail("The Steam setting to edit is inside an unexpected text value.");
+    };
+    let Some((name, rest)) = path.split_first() else {
+        return Ok(fields);
+    };
+    let child = fields
+        .entry(name.clone())
+        .or_insert_with(|| Value::Map(BTreeMap::new()));
+    setting_group(child, rest)
+}
+
+enum Replacement<'a> {
+    Quoted(&'a str),
+    Raw(&'a str),
+    Insert(Vec<Addition<'a>>),
+}
+
+struct Addition<'a> {
+    path: &'a [&'a str],
+    value: &'a str,
+}
+
+fn add_settings(out: &mut String, additions: &[Addition<'_>], depth: usize) {
+    // Case-folded path order keeps every missing section's descendants together.
+    for group in additions.chunk_by(|a, b| a.path[depth].eq_ignore_ascii_case(b.path[depth])) {
+        let first = &group[0];
+        quote(out, first.path[depth]);
+        if depth + 1 == first.path.len() {
+            out.push_str("\t\t");
+            quote(out, first.value);
+        } else {
+            out.push_str("\n{\n");
+            add_settings(out, group, depth + 1);
+            out.push('}');
+        }
+        out.push('\n');
+    }
+}
+
+fn quote(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Vdf;
+
+    #[test]
+    fn replaces_only_value_tokens_and_keeps_comments_on_removal() {
+        let source = "\"apps\" {\r\n\t\"LaUnChOpTiOnS\"  // keep æ\r\n  \"old\" // trailing\r\n\
+                      \"other\" // keep too\n \"remove\"\t\"untouched\" \"old\" }";
+        let doc = Vdf::parse(source.into()).unwrap();
+        let changed = doc
+            .set_many(&[
+                (&["apps", "other"], None),
+                (&["APPS", "LaunchOptions"], Some("new")),
+            ])
+            .unwrap();
+        assert_eq!(
+            changed,
+            source
+                .replacen("\"old\"", "\"new\"", 1)
+                .replace("\"other\"", "")
+                .replace("\"remove\"", "")
+        );
+    }
+
+    #[test]
+    fn batches_missing_games_under_shared_sections_and_edits_existing_games() {
+        let source = "\"Apps\" { \"42\" { \"Keep\" \"x\" } \"43\" { \"LaunchOptions\" \"old\" } }";
+        let doc = Vdf::parse(source.into()).unwrap();
+        let value = "run \"café\" \\ \t\n%command%";
+        let ids: Vec<_> = (100..300).rev().map(|n| n.to_string()).collect();
+        let paths: Vec<_> = ids
+            .iter()
+            .map(|id| ["apps", id.as_str(), "LaunchOptions"])
+            .collect();
+        let mut changes: Vec<_> = paths.iter().map(|p| (p.as_slice(), Some(value))).collect();
+        changes.extend_from_slice(&[
+            (&["Apps", "42", "LaunchOptions"], Some(value)),
+            (&["Apps", "43", "LaunchOptions"], Some("updated")),
+            (&["Apps", "100", "Extra"], Some("sibling")),
+            (&["New", "One", "key"], Some("first")),
+            (&["new", "Two", "key"], Some("second")),
+            (&["missing", "ignored"], None),
+        ]);
+        let result = Vdf::parse(doc.set_many(&changes).unwrap()).unwrap();
+        for (path, expected) in changes {
+            assert_eq!(result.text(path), expected);
+        }
+        assert_eq!(result.text(&["apps", "42", "Keep"]), Some("x"));
+        assert!(result.get(&["missing"]).is_none());
+    }
+
+    #[test]
+    fn rejects_ambiguous_targets_without_replacing_sections() {
+        let doc = Vdf::parse("\"apps\" { \"42\" \"text\" }".into()).unwrap();
+        assert!(doc.set_many(&[(&["apps"], None)]).is_err());
+        assert!(
+            doc.set_many(&[(&["apps", "42", "key"], Some("x"))])
+                .is_err()
+        );
+        assert!(
+            doc.set_many(&[(&["apps", "42"], None), (&["Apps", "42"], Some("x"))])
+                .is_err()
+        );
+        assert!(
+            doc.set_many(&[
+                (&["apps", "42", "child"], Some("y")),
+                (&["APPS", "42"], None),
+            ])
+            .is_err()
+        );
     }
 }

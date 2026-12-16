@@ -88,6 +88,65 @@ fn explicit_json_reports_have_no_progress_on_stdout_or_side_effects() {
 }
 
 #[test]
+fn single_game_commands_ignore_unrelated_broken_manifests() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    setup(home);
+    cache_fixture(home);
+    let broken = home.join(".local/share/Steam/steamapps/appmanifest_43.acf");
+    fs::write(&broken, "\"AppState\" {").unwrap();
+
+    let scan = run(home, &["scan", "42", "--json"]);
+    let reports: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(reports[0]["records"], 1);
+    let plan = run(home, &["enable", "42"]);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("Example Game"));
+    run(home, &["recover", "42"]);
+
+    for args in [["doctor", "--json"], ["enable", "--all"], ["scan", "43"]] {
+        let result = command(home).args(args).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(broken.to_str().unwrap()));
+    }
+    fs::write(&broken, "\"AppState\" { \"appid\" \"42\" }").unwrap();
+    let mismatch = command(home).args(["enable", "43"]).output().unwrap();
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains(broken.to_str().unwrap()));
+}
+
+#[test]
+fn discovery_keeps_proton_games_and_excludes_support_tools() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    setup(home);
+    let apps = home.join(".local/share/Steam/steamapps");
+    for (id, name) in [
+        ("461410", "Protonwar"),
+        ("3143930", "PROTON VR"),
+        ("228980", "Almindelige redistributables til Steamworks"),
+        ("1628350", "Steam Linux Runtime 3.0 (sniper)"),
+        ("2805730", "Proton 9.0"),
+    ] {
+        fs::write(
+            apps.join(format!("appmanifest_{id}.acf")),
+            format!("\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{name}\" }}"),
+        )
+        .unwrap();
+    }
+    let doctor = run(home, &["doctor", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
+    let ids: Vec<_> = report["applications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|app| app["appid"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["3143930", "42", "43", "461410"]);
+    let plan = run(home, &["enable", "3143930"]);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("PROTON VR"));
+}
+
+#[test]
 fn inspection_defaults_to_readable_output_for_players() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -197,6 +256,12 @@ fn recovery_messages_distinguish_preview_copy_verification_and_completion() {
         original_toc
     );
 
+    let blocked = command(&home).args(["recover", "42"]).output().unwrap();
+    assert!(!blocked.status.success());
+    let message = String::from_utf8(blocked.stderr).unwrap();
+    assert!(message.contains("already has a Shader Guard folder"));
+    assert!(!message.contains("Add --apply"));
+
     let failed = command(&home)
         .args(["recover", "42", "--apply"])
         .output()
@@ -207,6 +272,42 @@ fn recovery_messages_distinguish_preview_copy_verification_and_completion() {
     assert!(messages.contains("already has a Shader Guard folder"));
     assert!(messages.contains("Reuse them or move that folder to a backup"));
     assert!(!messages.contains("Shader copy finished"));
+}
+
+#[test]
+fn game_receives_the_names_of_the_verified_shader_copies() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    setup(home);
+    let source = cache_fixture(home).join("GLCache/example");
+    for extension in ["bin", "toc"] {
+        fs::copy(
+            source.join(format!("cache.{extension}")),
+            source.join(format!("other.{extension}")),
+        )
+        .unwrap();
+    }
+    run(home, &["recover", "42", "--apply"]);
+    let game = command(home)
+        .env("SteamAppId", "42")
+        .env_remove("__GL_SHADER_DISK_CACHE_PATH")
+        .args(["run", "--", "/bin/sh", "-c", "printf '%s\\n%s' \"$__GL_SHADER_DISK_CACHE_PATH\" \"$__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME\""])
+        .output()
+        .unwrap();
+    assert!(game.status.success());
+    let env = String::from_utf8(game.stdout).unwrap();
+    let (root, names) = env.split_once('\n').unwrap();
+    let folder = Path::new(root).join("GLCache/example");
+    let names: std::collections::BTreeSet<_> = names.split(';').collect();
+    assert_eq!(names.len(), 2);
+    for name in names {
+        for extension in ["bin", "toc"] {
+            assert_eq!(
+                fs::read(folder.join(format!("{name}.{extension}"))).unwrap(),
+                fs::read(source.join(format!("cache.{extension}"))).unwrap()
+            );
+        }
+    }
 }
 
 #[test]
@@ -389,8 +490,11 @@ fn skipped_games_are_not_reported_as_connected() {
     let config = setup(&home);
     run(&home, &["install", "--apply"]);
     run(&home, &["enable", "--all", "--apply"]);
+    use std::os::unix::fs::MetadataExt;
     let original = fs::read(&config).unwrap();
+    let inode = fs::metadata(&config).unwrap().ino();
     let enable = run(&home, &["enable", "--all", "--apply"]);
+    assert_eq!(fs::metadata(&config).unwrap().ino(), inode);
     let output = String::from_utf8(enable.stdout).unwrap();
     assert!(output.contains(
         "Setup plan: 0 to set up, 1 already set up, 1 with other launch options left unchanged."
@@ -456,6 +560,175 @@ fn setup_and_undo_previews_explain_that_nothing_will_change() {
     }
 }
 #[test]
+fn missing_managed_account_stops_undo_before_other_accounts_change() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    let first = setup(home);
+    let second = home.join(".local/share/Steam/userdata/200/config/localconfig.vdf");
+    fs::create_dir_all(second.parent().unwrap()).unwrap();
+    fs::copy(&first, &second).unwrap();
+    run(home, &["install", "--apply"]);
+    for account in ["100", "200"] {
+        run(home, &["enable", "42", "--account", account, "--apply"]);
+    }
+    let state_file = home.join(".local/state/steam-shader-guard/state.json");
+    let state = fs::read(&state_file).unwrap();
+    let enabled = fs::read(&first).unwrap();
+    let offline = home.join("offline.vdf");
+    fs::rename(&second, &offline).unwrap();
+    for args in [&["disable", "42", "--apply"][..], &["uninstall", "--apply"]] {
+        let output = command(home).args(args).output().unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(second.to_str().unwrap()));
+        assert_eq!(fs::read(&first).unwrap(), enabled);
+        assert_eq!(fs::read(&state_file).unwrap(), state);
+        assert!(home.join(".local/bin/steam-shader-guard").is_file());
+    }
+    fs::rename(offline, &second).unwrap();
+    run(home, &["uninstall", "--apply"]);
+    for config in [first, second] {
+        assert!(
+            !fs::read_to_string(config)
+                .unwrap()
+                .contains("run -- %command%")
+        );
+    }
+    assert!(!home.join(".local/bin/steam-shader-guard").exists());
+}
+
+#[test]
+fn shortcut_removal_failure_leaves_installed_command_for_retry() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    run(home, &["install", "--apply"]);
+    let directory = home.join(".local/share/applications");
+    let shortcut = directory.join("steam-shader-guard.desktop");
+    let binary = home.join(".local/bin/steam-shader-guard");
+    let permissions = fs::metadata(&directory).unwrap().permissions();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
+    let output = command(home).args(["uninstall", "--apply"]).output();
+    fs::set_permissions(&directory, permissions).unwrap();
+    assert!(!output.unwrap().status.success());
+    assert!(shortcut.is_file());
+    assert!(binary.is_file());
+    run(home, &["uninstall", "--apply"]);
+    assert!(!shortcut.exists());
+    assert!(!binary.exists());
+}
+
+#[test]
+fn cache_paths_and_shortcut_descriptions_are_not_launcher_commands() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    let config = setup(home);
+    run(home, &["install", "--apply"]);
+    run(home, &["enable", "42", "--apply"]);
+    let launch = format!(
+        "'{}' run -- %command%",
+        home.join(".local/bin/steam-shader-guard").display()
+    );
+    let cache = "__GL_SHADER_DISK_CACHE_PATH='/data/steam-shader-guard/games/42/nvidia' %command%";
+    let edited = fs::read_to_string(&config).unwrap().replace(&launch, cache);
+    assert!(edited.contains(cache));
+    fs::write(&config, &edited).unwrap();
+    let shortcut = home.join(".local/share/applications/steam-shader-guard.desktop");
+    let custom = "[Desktop Entry]\nName=steam-shader-guard\nComment=steam-shader-guard steam\n# Exec=steam-shader-guard steam\nExec=steam-shader-guard-other %U\n";
+    fs::write(&shortcut, custom).unwrap();
+    run(home, &["disable", "42", "--apply"]);
+    run(home, &["uninstall", "--apply"]);
+    assert_eq!(fs::read_to_string(&config).unwrap(), edited);
+    assert_eq!(fs::read_to_string(shortcut).unwrap(), custom);
+    assert!(!home.join(".local/bin/steam-shader-guard").exists());
+}
+
+#[test]
+fn skipped_game_in_custom_installation_still_protects_manual_launcher() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path().join("home with spaces");
+    setup(&home);
+    let root = home.join("custom-steam");
+    fs::rename(home.join(".local/share/Steam"), &root).unwrap();
+    let config = root.join("userdata/100/config/localconfig.vdf");
+    let binary = home.join(".local/bin/steam-shader-guard");
+    let custom = fs::read_to_string(&config).unwrap().replace(
+        "gamemoderun %command%",
+        &format!("gamemoderun '{}' run -- %command%", binary.display()),
+    );
+    fs::write(&config, &custom).unwrap();
+    run(&home, &["install", "--apply"]);
+    run(
+        &home,
+        &[
+            "enable",
+            "43",
+            "--steam-root",
+            root.to_str().unwrap(),
+            "--apply",
+        ],
+    );
+    let output = command(&home)
+        .args(["uninstall", "--apply"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("still uses Shader Guard"));
+    assert_eq!(fs::read_to_string(&config).unwrap(), custom);
+    assert!(binary.is_file());
+}
+
+#[test]
+fn changed_shortcut_command_blocks_uninstall_before_restoring_games() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    let config = setup(home);
+    run(home, &["install", "--apply"]);
+    run(home, &["enable", "42", "--apply"]);
+    let enabled = fs::read(&config).unwrap();
+    let shortcut = home.join(".local/share/applications/steam-shader-guard.desktop");
+    fs::write(
+        &shortcut,
+        "[Desktop Entry]\nExec=env FOO=1 steam-shader-guard steam %U\n",
+    )
+    .unwrap();
+    let output = command(home)
+        .args(["uninstall", "--apply"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(fs::read(&config).unwrap(), enabled);
+    assert!(home.join(".local/bin/steam-shader-guard").is_file());
+    fs::remove_file(&shortcut).unwrap();
+    run(home, &["uninstall", "--apply"]);
+    assert!(
+        !fs::read_to_string(config)
+            .unwrap()
+            .contains("run -- %command%")
+    );
+}
+
+#[test]
+fn batch_setup_and_undo_preserve_empty_options_and_intervening_comments() {
+    let t = tempfile::tempdir().unwrap();
+    let home = t.path();
+    let config = setup(home);
+    let initial = fs::read_to_string(&config)
+        .unwrap()
+        .replace(
+            "\"Unrelated\" \"keep me\"",
+            "\"LaunchOptions\" // keep this\n\" \"",
+        )
+        .replace("gamemoderun %command%", "");
+    fs::write(&config, &initial).unwrap();
+    run(home, &["install", "--apply"]);
+    run(home, &["enable", "--all", "--apply"]);
+    let enabled = fs::read_to_string(&config).unwrap();
+    assert_eq!(enabled.matches("run -- %command%").count(), 2);
+    assert!(enabled.contains("// keep this"));
+    run(home, &["uninstall", "--apply"]);
+    assert_eq!(fs::read_to_string(config).unwrap(), initial);
+}
+
+#[test]
 fn modified_launch_option_blocks_uninstall_and_keeps_binary() {
     let t = tempfile::tempdir().unwrap();
     let home = t.path().join("home");
@@ -514,6 +787,22 @@ fn wrapper_preserves_game_arguments_help_and_exit_status() {
             .is_dir()
     );
 }
+#[test]
+fn wrapper_keeps_non_utf8_custom_cache_and_seed_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = tempfile::tempdir().unwrap();
+    let output = command(t.path())
+        .env("SteamAppId", "42")
+        .env("__GL_SHADER_DISK_CACHE_PATH", std::ffi::OsStr::from_bytes(b"/custom/\xff"))
+        .env("__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME", std::ffi::OsStr::from_bytes(b"seed\xfe"))
+        .args(["run", "--", "/bin/sh", "-c", "printf '%s:%s' \"$__GL_SHADER_DISK_CACHE_PATH\" \"$__GL_SHADER_DISK_CACHE_READ_ONLY_APP_NAME\""])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"/custom/\xff:seed\xfe");
+    assert!(!t.path().join(".local/share/steam-shader-guard").exists());
+}
+
 #[test]
 fn wrapper_reports_seed_use_and_preserves_custom_cache_paths() {
     let t = tempfile::tempdir().unwrap();

@@ -61,7 +61,23 @@ fn free_space(path: &Path) -> Result<u64> {
         .checked_mul(result.f_frsize)
         .ok_or_else(|| "The available disk space could not be calculated safely.".into())
 }
-fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+// A synced file is not durable if its newly created parent can disappear.
+fn durable_dir(path: &Path) -> Result<()> {
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let parent = path.parent().ok_or("Missing destination parent folder.")?;
+    durable_dir(parent)?;
+    match fs::create_dir(path) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => (),
+        Err(e) => return Err(e.into()),
+    }
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+fn staged_file(path: &Path, bytes: &[u8], mode: u32) -> Result<tempfile::NamedTempFile> {
     if path.is_symlink() {
         return fail(
             "This file is a symbolic link. It was not replaced, to protect the file it points to.",
@@ -70,15 +86,37 @@ fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
     let parent = path
         .parent()
         .ok_or("The file's destination has no parent folder.")?;
-    fs::create_dir_all(parent)?;
+    durable_dir(parent)?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     tmp.write_all(bytes)?;
     tmp.as_file().sync_all()?;
+    Ok(tmp)
+}
+
+fn publish_file(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    let parent = File::open(path.parent().ok_or("Missing destination parent folder.")?)?;
     tmp.persist(path)?;
-    File::open(parent)?.sync_all()?;
+    parent.sync_all()?;
     Ok(())
+}
+
+fn atomic_write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
+    publish_file(staged_file(path, bytes, mode)?, path)
+}
+
+fn write_config(path: &Path, before: &str, after: &str) -> Result<()> {
+    let mode = fs::metadata(path)?.mode() & 0o777;
+    let tmp = staged_file(path, after.as_bytes(), mode)?;
+    // Steam does not take our lock. Compare after staging, just before rename.
+    if path.is_symlink() || fs::read(path)? != before.as_bytes() {
+        return fail(format!(
+            "Steam's settings changed while this command was running: {}. Fully exit Steam, then try again.",
+            path.display()
+        ));
+    }
+    publish_file(tmp, path)
 }
 fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     atomic_write(path, &serde_json::to_vec_pretty(value)?, 0o600)
@@ -203,10 +241,10 @@ fn load_state(paths: &Paths) -> Result<State> {
             "Shader Guard's saved settings file is a symbolic link. It was not used, to protect another file.",
         );
     }
-    if file.exists() {
-        Ok(serde_json::from_slice(&fs::read(file)?)?)
-    } else {
-        Ok(State::default())
+    match fs::read(file) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(State::default()),
+        Err(e) => Err(e.into()),
     }
 }
 fn lock(paths: &Paths) -> Result<File> {
@@ -216,7 +254,7 @@ fn lock(paths: &Paths) -> Result<File> {
             "Do not use sudo or the root account. Run this command as the user who plays games on this desktop.",
         );
     }
-    fs::create_dir_all(&paths.state)?;
+    durable_dir(&paths.state)?;
     fs::set_permissions(&paths.state, fs::Permissions::from_mode(0o700))?;
     let path = paths.state.join("lock");
     if path.is_symlink() {
@@ -329,7 +367,7 @@ fn entry() -> Result<()> {
                 destination.join("nvidia").display()
             ));
             if !apply {
-                let reports = cache::scan(&source)?;
+                let reports = cache::preview(&source, &destination, cache::SHARD_LIMIT)?;
                 cache_report(&reports, args.json)?;
                 if args.json {
                     report_summary(&reports);
@@ -362,8 +400,8 @@ fn entry() -> Result<()> {
         }
         cli::Command::Install { apply } => steam::install(&paths, apply),
         cli::Command::Enable(args) => steam::enable(&paths, &args),
-        cli::Command::Disable { id, apply } => steam::disable(&paths, Some(&id), apply, false),
-        cli::Command::Uninstall { apply } => steam::disable(&paths, None, apply, true),
+        cli::Command::Disable { id, apply } => steam::disable(&paths, &id, apply),
+        cli::Command::Uninstall { apply } => steam::uninstall(&paths, apply),
         cli::Command::Run { command } => steam::run_game(&paths, command),
         cli::Command::Steam { arguments } => steam::run_steam(arguments),
     }
