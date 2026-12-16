@@ -29,8 +29,8 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: >-
-          rustup toolchain install "$RUSTUP_TOOLCHAIN"
-          --profile minimal --component rustfmt --component clippy --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          --component rustfmt --component clippy --no-self-update
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Lint all Rust targets
@@ -39,6 +39,12 @@ jobs:
         run: |
           sh -n scripts/install.sh
           python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Check all targets on Linux with the minimum Rust version
+        env:
+          RUSTUP_TOOLCHAIN: 1.85.0
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          cargo check --locked --all-targets
 
   test:
     name: Tests (${{ matrix.target }})
@@ -58,7 +64,7 @@ jobs:
           persist-credentials: false
       - name: Install Rust and target
         run: >-
-          rustup toolchain install "$RUSTUP_TOOLCHAIN"
-          --profile minimal --target "$RUST_TARGET" --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          --target "$RUST_TARGET" --no-self-update
       - name: Run unit and CLI integration tests
         run: cargo test --locked --all-targets --target "$RUST_TARGET"

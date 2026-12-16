@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import shutil
@@ -99,6 +100,34 @@ def create_archive(root: Path, binary: Path, version: str) -> Path:
     return archive_path
 
 
+def _package(root: Path, version: str) -> Path:
+    build = subprocess.run(
+        [
+            "cargo", "build", "--release", "--locked", "--target", TARGET,
+            "--bin", "steam-shader-guard", "--message-format=json-render-diagnostics",
+        ],
+        cwd=root,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    # Cargo configuration or CARGO_TARGET_DIR can redirect output away from target/.
+    for line in build.stdout.splitlines():
+        if not line.startswith("{"):
+            continue
+        message = json.loads(line)
+        if (
+            message["reason"] == "compiler-artifact"
+            and message["target"]["kind"] == ["bin"]
+            and message["target"]["name"] == "steam-shader-guard"
+            and message["executable"]
+        ):
+            binary = Path(message["executable"])
+            verify_binary(binary, version)
+            return create_archive(root, binary, version)
+    raise ValueError("Cargo did not report a steam-shader-guard executable")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate and package version-tag releases")
     parser.add_argument("command", choices=("version", "package"))
@@ -110,14 +139,7 @@ def main() -> None:
         if args.command == "version":
             print(version)
             return
-        subprocess.run(
-            ["cargo", "build", "--release", "--locked", "--target", TARGET],
-            cwd=root,
-            check=True,
-        )
-        binary = root / "target" / TARGET / "release" / "steam-shader-guard"
-        verify_binary(binary, version)
-        print(create_archive(root, binary, version))
+        print(_package(root, version))
     except ValueError as error:
         parser.error(str(error))
 
