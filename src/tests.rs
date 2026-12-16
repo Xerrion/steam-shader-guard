@@ -197,14 +197,18 @@ fn vdf_preserves_unrelated_bytes_and_roundtrips_escaped_launch_option() {
     let s = "// keep\n\"root\"\n{\n\t\"token\" \"private value\"\n\t\"option\" \"old\"\n}\n";
     let doc = vdf::Vdf::parse(s.into()).unwrap();
     let value = "'/a path/it'\"'\"'s/tool' run -- %command%";
-    let new = doc.set(&["root", "option"], Some(value)).unwrap();
+    let new = doc.set_many(&[(&["root", "option"], Some(value))]).unwrap();
     assert!(new.contains("\t\"token\" \"private value\""));
     let parsed = vdf::Vdf::parse(new).unwrap();
     assert_eq!(parsed.text(&["root", "option"]), Some(value));
     assert_eq!(
-        vdf::Vdf::parse(parsed.set(&["root", "option"], Some("old")).unwrap())
-            .unwrap()
-            .data,
+        vdf::Vdf::parse(
+            parsed
+                .set_many(&[(&["root", "option"], Some("old"))])
+                .unwrap()
+        )
+        .unwrap()
+        .data,
         doc.data
     );
 }
@@ -212,7 +216,7 @@ fn vdf_preserves_unrelated_bytes_and_roundtrips_escaped_launch_option() {
 fn vdf_adds_missing_app_without_losing_existing_values() {
     let d = vdf::Vdf::parse("\"apps\" { \"old\" { \"x\" \"1\" } }".into()).unwrap();
     let modified = vdf::Vdf::parse(
-        d.set(&["apps", "42", "LaunchOptions"], Some("run"))
+        d.set_many(&[(&["apps", "42", "LaunchOptions"], Some("run"))])
             .unwrap(),
     )
     .unwrap();
@@ -236,11 +240,15 @@ fn vdf_keys_are_case_insensitive_without_rewriting_unrelated_bytes() {
     let text = "\"ROOT\" { \"KeepCase\" \"KeepValue\" \"launchoptions\" \"old\" }";
     let doc = vdf::Vdf::parse(text.into()).unwrap();
     assert_eq!(doc.text(&["root", "LaunchOptions"]), Some("old"));
-    let changed = doc.set(&["Root", "LaunchOptions"], Some("new")).unwrap();
+    let changed = doc
+        .set_many(&[(&["Root", "LaunchOptions"], Some("new"))])
+        .unwrap();
     assert!(changed.contains("\"KeepCase\" \"KeepValue\""));
     let parsed = vdf::Vdf::parse(changed).unwrap();
     assert_eq!(parsed.text(&["ROOT", "LAUNCHOPTIONS"]), Some("new"));
-    let removed = parsed.set(&["root", "launchoptions"], None).unwrap();
+    let removed = parsed
+        .set_many(&[(&["root", "launchoptions"], None)])
+        .unwrap();
     assert!(
         vdf::Vdf::parse(removed)
             .unwrap()
@@ -341,6 +349,16 @@ fn discovery_reads_external_library_and_skips_runtime_tools() {
         games[0].cache,
         library.join("steamapps/shadercache/42/nvidiav1")
     );
+}
+#[test]
+fn changed_steam_settings_are_not_replaced_by_a_stale_plan() {
+    let t = tempfile::tempdir().unwrap();
+    let config = t.path().join("localconfig.vdf");
+    fs::write(&config, "newer settings").unwrap();
+    let error = write_config(&config, "old settings", "planned settings").unwrap_err();
+    assert!(error.to_string().contains("settings changed"));
+    assert_eq!(fs::read_to_string(config).unwrap(), "newer settings");
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
 }
 #[test]
 fn atomic_write_preserves_symlinks() {

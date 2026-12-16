@@ -1,4 +1,5 @@
 import hashlib
+import json
 from pathlib import Path
 import subprocess
 import tarfile
@@ -67,6 +68,32 @@ class ReleaseTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(ValueError, "unexpected version"):
                             release.verify_binary(self.root / "binary", "0.1.0")
+
+    def test_package_uses_cargo_artifact_in_custom_target_directory(self):
+        for filename in release.PACKAGE_FILES:
+            (self.root / filename).write_text(filename, encoding="utf-8")
+        (self.root / "third-party").mkdir()
+        relative = Path(release.TARGET) / "release" / "steam-shader-guard"
+        stale = self.root / "target" / relative
+        current = self.root / "custom build" / relative
+        for binary, content in ((stale, b"old build"), (current, b"new build")):
+            binary.parent.mkdir(parents=True)
+            binary.write_bytes(content)
+        artifact = json.dumps({
+            "reason": "compiler-artifact",
+            "target": {"name": "steam-shader-guard", "kind": ["bin"]},
+            "executable": str(current),
+        })
+        responses = [
+            subprocess.CompletedProcess([], 0, stdout=output)
+            for output in (artifact, "", "", "steam-shader-guard 0.1.0\n")
+        ]
+        with patch("scripts.release.subprocess.run", side_effect=responses):
+            archive_path = release._package(self.root, "0.1.0")
+        self.assertEqual((self.root / "dist" / "steam-shader-guard").read_bytes(), b"new build")
+        with tarfile.open(archive_path) as archive:
+            member = f"steam-shader-guard-0.1.0-{release.TARGET}/steam-shader-guard"
+            self.assertEqual(archive.extractfile(member).read(), b"new build")
 
     def test_archive_contents_checksums_and_cleanup(self):
         for filename in (*release.PACKAGE_FILES, "Cargo.lock", "VALIDATION.md", ".gitignore"):

@@ -47,28 +47,35 @@ jobs:
     needs: [validate, checks]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+      archive: ${{ steps.package.outputs.archive }}
     env:
       RUSTUP_TOOLCHAIN: 1.99.0
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: checkout
         with:
           persist-credentials: false
       - name: Install Rust and musl target
         run: >-
-          rustup toolchain install "$RUSTUP_TOOLCHAIN"
-          --profile minimal --target x86_64-unknown-linux-musl --no-self-update
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          --target x86_64-unknown-linux-musl --no-self-update
       - name: Build, verify, and package
+        id: package
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 scripts/release.py package "$RELEASE_TAG"
+        run: |
+          archive="$(python3 scripts/release.py package "$RELEASE_TAG")"
+          echo "archive=${archive##*/}" >> "$GITHUB_OUTPUT"
       - name: Upload release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-assets
           path: |
             dist/steam-shader-guard
-            dist/*.tar.gz
+            dist/${{ steps.package.outputs.archive }}
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
@@ -96,9 +103,17 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
           RELEASE_PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          BUILT_COMMIT: ${{ needs.build.outputs.commit }}
+          RELEASE_ARCHIVE: ${{ needs.build.outputs.archive }}
         run: |
           flags=(--verify-tag --title "Steam Shader Guard $RELEASE_VERSION" --generate-notes)
           if [[ "$RELEASE_PRERELEASE" == true ]]; then
             flags+=(--prerelease --latest=false)
           fi
-          gh release create "$RELEASE_TAG" dist/steam-shader-guard dist/*.tar.gz dist/SHA256SUMS "${flags[@]}"
+          # Resolve the tag to its commit, not the tag object for annotated tags.
+          tag_commit="$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" -H 'Accept: application/vnd.github.sha')"
+          if [[ -z "$BUILT_COMMIT" || "$tag_commit" != "$BUILT_COMMIT" ]]; then
+            echo "Release tag $RELEASE_TAG points to $tag_commit, not the built commit $BUILT_COMMIT" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" dist/steam-shader-guard "dist/$RELEASE_ARCHIVE" dist/SHA256SUMS "${flags[@]}"
