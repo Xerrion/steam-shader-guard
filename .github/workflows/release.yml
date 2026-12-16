@@ -111,7 +111,7 @@ jobs:
             flags+=(--prerelease --latest=false)
           fi
           # Resolve the tag to its commit, not the tag object for annotated tags.
-          tag_commit="$(gh api "repos/$GH_REPO/commits/tags/$RELEASE_TAG" -H 'Accept: application/vnd.github.sha')"
+          tag_commit="$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" -H 'Accept: application/vnd.github.sha')"
           if [[ -z "$BUILT_COMMIT" || "$tag_commit" != "$BUILT_COMMIT" ]]; then
             echo "Release tag $RELEASE_TAG points to $tag_commit, not the built commit $BUILT_COMMIT" >&2
             exit 1

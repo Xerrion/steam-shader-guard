@@ -329,18 +329,18 @@ requests, ved push til `main` og ved manuel start.
 ### Udgivelser
 
 Opdater først `Cargo.toml`, `Cargo.lock`, ændringsloggen og relevante licensoplysninger.
-Send et tag, der svarer til pakkens version, f.eks. `v0.2.0`, for at starte CI og
-udgivelsen. En testudgave som `v0.2.0-rc.1` kræver også samme version i
+Send et tag, der svarer til pakkens version, f.eks. `v0.2.1`, for at starte CI og
+udgivelsen. En testudgave som `v0.2.1-rc.1` kræver også samme version i
 `Cargo.toml` og markeres ikke som seneste stabile udgivelse. En ny kørsel
 overskriver ikke eksisterende udgivelser.
 
 Lokal pakning kræver Python 3.11 eller nyere og `readelf` fra binutils. Erstat
-`v0.2.0` med det tag, der svarer til pakkens version:
+`v0.2.1` med det tag, der svarer til pakkens version:
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --target x86_64-unknown-linux-musl
 python3 -m unittest discover -s tests -p 'test_*.py' -v
-RUSTUP_TOOLCHAIN=1.99.0 python3 scripts/release.py package v0.2.0
+RUSTUP_TOOLCHAIN=1.99.0 python3 scripts/release.py package v0.2.1
 ```
 
 Scriptet kontrollerer, at programmet er statisk linket og har den rigtige version.

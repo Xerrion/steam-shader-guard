@@ -312,18 +312,18 @@ tooling. CI runs on pull requests, pushes to `main` and manual requests.
 ### Releases
 
 Update the manifest, lockfile, changelog and relevant notices first. Push a tag
-matching the package version (for example `v0.2.0`) to trigger CI and release
-publication. A prerelease such as `v0.2.0-rc.1` also needs a matching manifest
+matching the package version (for example `v0.2.1`) to trigger CI and release
+publication. A prerelease such as `v0.2.1-rc.1` also needs a matching manifest
 version and is not marked as the latest stable release. Reruns do not overwrite
 existing releases.
 
 To package locally, use Python 3.11+ and `readelf` from binutils. Replace
-`v0.2.0` with the matching tag:
+`v0.2.1` with the matching tag:
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --target x86_64-unknown-linux-musl
 python3 -m unittest discover -s tests -p 'test_*.py' -v
-RUSTUP_TOOLCHAIN=1.99.0 python3 scripts/release.py package v0.2.0
+RUSTUP_TOOLCHAIN=1.99.0 python3 scripts/release.py package v0.2.1
 ```
 
 Packaging checks static linking and the executable's version. It creates a

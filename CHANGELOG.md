@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-16)
 
 - Keep undo information when a Steam account is unavailable. Reconnect the
   drive and retry. A shortcut that cannot be removed no longer loses its launcher.
