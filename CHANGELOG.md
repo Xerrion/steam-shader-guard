@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Keep undo information when a Steam account is unavailable. Reconnect the
+  drive and retry. A shortcut that cannot be removed no longer loses its launcher.
+- Keep comments and custom launch options intact when setting up games. Look up
+  individual games even when another game's manifest is damaged.
+- Find native Steam on `PATH` as well as in the usual system folders. Preserve
+  custom cache paths even if they contain non-UTF-8 bytes.
+- Check the destination, available space and entry sizes in the copy preview.
+  Copy large caches in blocks and flush the verified copy before reporting success.
+- Simplify setup and troubleshooting in the English and Danish guides.
+
 ## 0.2.0 (2026-10-06)
 
 - Install or update with a curl command on x86-64 Linux. The installer checks the

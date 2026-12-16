@@ -1,361 +1,301 @@
 # Steam Shader Guard
 
-For Linux players with NVIDIA graphics who keep seeing Steam process shaders again.
-This tool gives each game a separate folder for saved shaders. It can also copy
-reusable shader data from an existing cache.
+English · [Dansk](README.da.md)
 
-A **shader cache** holds compiled graphics programs that a game can reuse.
-Shader Guard keeps the game's new cache separate from Steam's shader-file merger.
-Its Steam shortcut skips NVIDIA shader pre-processing.
+Does Steam keep processing shaders for the same game? On Linux with NVIDIA
+graphics, Shader Guard keeps each game's compiled shaders in a separate folder
+(its *cache*) outside the files Steam merges. A new Steam shortcut asks Steam
+to skip NVIDIA shader pre-processing for that session.
 
-**This is an experimental workaround, not an official Valve or NVIDIA fix.**
-It does not promise higher FPS or remove all shader compilation.
-New effects, game updates and driver updates can still require compilation.
+**This is an experimental workaround.** It cannot guarantee that the driver
+will reuse saved shaders, eliminate compilation or improve FPS.
 
-## Before you start
+## Quick start: set up one game
 
-- Use the regular Linux Steam app with NVIDIA graphics. Flatpak and Snap Steam
-  are not supported.
-- The downloadable program runs on x86-64 Linux. You do not need Rust to use it.
-- Run commands as your normal desktop user, **not with `sudo`**.
-- Copying existing shaders needs extra disk space. Your original files are kept.
-
-There are two setup actions: **install the tool**, then **set up your games**.
-Installation alone does not change any game settings.
-
-## Set up a game
+Use **native Steam on x86-64 Linux with NVIDIA graphics**. Flatpak and Snap
+Steam are not supported. Sign in to Steam and install the game first. Then quit
+all games and choose **Steam → Exit**. Closing the window may leave Steam running.
 
 ### 1. Install Shader Guard
 
-Open a terminal and run:
+Run this block in a terminal as your normal user, **without `sudo`**. Use a
+`sh`-compatible shell (if you use fish, enter `sh` first). You need `curl`, not
+Rust. You can [read the installer](https://github.com/Xerrion/steam-shader-guard/blob/main/scripts/install.sh)
+first or [install manually](#manual-download).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Xerrion/steam-shader-guard/main/scripts/install.sh | sh
+(
+  installer=$(mktemp) || exit $?
+  trap 'rm -f -- "$installer"' 0
+  trap 'exit 1' HUP INT TERM
+  curl -q -fsSL --proto '=https' --proto-redir '=https' -o "$installer" \
+    https://raw.githubusercontent.com/Xerrion/steam-shader-guard/main/scripts/install.sh &&
+  sh "$installer"
+)
 ```
 
-This downloads the latest stable release, checks the downloaded program against
-the release's checksum, then installs it. That check makes sure the download
-matches the release before running it. It adds **Steam (Shader Guard)** to your
-application menu. It does not set up games, copy shaders or start Steam.
-
-The command downloads and runs [this installation script](https://github.com/Xerrion/steam-shader-guard/blob/main/scripts/install.sh).
-You can read it first. If you prefer not to run a downloaded script, use the
-[manual download instructions](#manual-download).
-
-Run the same command to install a newer release. Files that you changed yourself
-will not be overwritten.
+The script runs only after the download succeeds. It downloads the latest stable
+program and checks its SHA-256 checksum against the release before running it.
+Look for **Installation complete.** This adds **Steam (Shader Guard)** to your
+application menu. It does not start Steam, change game settings or copy shaders.
+Run the same block to update. The installer will not overwrite files you changed.
 
 ### 2. Find your game's ID
-
-Fully exit Steam and any running games. Steam can keep running after you close its
-window, so use Steam's **Exit** action.
-
-Then run:
 
 ```sh
 ~/.local/bin/steam-shader-guard doctor
 ```
 
-This checks your Steam installation and shows a readable list of games.
-Find your game and note the number in the **Game ID** column.
-The check does not change anything.
+Find your game in the list. **Replace `2357570` (Overwatch 2) in the examples
+with the number in your game's `Game ID` column.** The `Steam shader folder`
+column tells you whether Steam has a cache folder, not whether setup is complete.
 
-The examples below use `2357570`, the ID for Overwatch.
-**Replace that number with your game's ID.**
+### 3. Decide whether to copy shaders before the first launch
 
-### 3. Copy existing shaders, if you want to reuse them
-
-**This step is optional.** If the game has saved NVIDIA shaders, you can copy the
-reusable data before starting it with Shader Guard:
+- **Start fresh:** Skip to step 4. This is the simplest choice, especially if
+  `Steam shader folder` says `not found`. The game builds a cache as you play.
+- **Try to reuse existing shaders:** If the folder was `found` and you have
+  spare disk space, run the command below **before you first play with Shader
+  Guard**. It checks the files, makes a separate copy and verifies the copy.
+  The originals stay in place. NVIDIA may still compile the same shaders again.
 
 ```sh
 ~/.local/bin/steam-shader-guard recover 2357570 --apply
 ```
 
-The command checks the original files, makes a separate copy and checks the copy.
-It shows which file it is checking or copying. The originals stay unchanged.
-This does not set up the game.
+Leave off `--apply` to preview the copy first. The preview checks the destination,
+free space and whether each shader entry fits in an output file. Neither
+copying nor previewing sets up the game.
+Once the game's Shader Guard folder exists, `recover` will not overwrite it.
 
-Even faithfully restored shader entries may not be reused by the NVIDIA driver.
-A [manual Overwatch 2 field report](VALIDATION.md#external-field-report-manual-isolated-cache-experiment)
-found matching cache keys with different records and continued shader-thread
-activity on relaunch. The reporter did not test the Shader Guard program.
-
-If `doctor` shows **not found** under **Steam shader folder**, skip this step.
-Without a copy, the game starts with an empty Shader Guard cache and builds it
-as you play.
-
-Copy before the game's **first launch with Shader Guard**.
-The tool will not overwrite a Shader Guard folder that already exists.
-
-### 4. Set up the game
+### 4. Enable the game
 
 ```sh
 ~/.local/bin/steam-shader-guard enable 2357570 --apply
 ```
 
-This changes that game's Steam launch options so it uses Shader Guard when you
-start it. The command reports whether it changed the game or skipped it.
-It does not copy shaders or start the game.
-If the game already has Shader Guard launch options, it leaves them unchanged.
+Look for `Games set up: 1.` or `Already set up: 1.` Shader Guard is now in
+that game's Steam launch options. If it says `Skipped`, your existing options
+were kept. See [existing launch options](#existing-launch-options) before playing.
 
-Games with other launch options are also left unchanged. See
-[existing launch options](#existing-launch-options) if your game is skipped.
+### 5. Start Steam and play
 
-### 5. Start Steam through the new shortcut
-
-Open **Steam (Shader Guard)** from your application menu. Then launch the game
-normally in Steam.
-
-You can also start it from a terminal:
+Open **Steam (Shader Guard)** from your application menu, then launch the game
+as usual. You can start the same Steam session from a terminal instead:
 
 ```sh
 ~/.local/bin/steam-shader-guard steam
 ```
 
-**Use this shortcut each time you start Steam.** Installation and game setup
-stay saved, but the shader pre-processing setting only applies to the Steam
-session started this way. Your usual Steam shortcut remains unchanged.
+**Enable each game once. Use the new shortcut every time you start Steam.**
+The game setting selects the separate cache. The shortcut controls Steam's
+pre-processing for this session only. Your usual Steam shortcut is unchanged.
 
-Setting up a game without using the new Steam shortcut does not skip Steam's
-shader pre-processing. Using the shortcut without setting up the game does not
-give that game its separate shader folder.
+**How to check:** After the game starts, look for the `nvidia` folder at the
+location printed by `enable`. To check Steam's part, look for
+`Replay currently disabled on NVIDIA.` in Steam's `logs/shader_log.txt` for
+this session. Neither check proves that the driver reused a particular shader.
 
-## Set up more games
+## Undo setup
 
-Repeat the copy and setup steps for each game you want to use.
-You can also set up all eligible installed games at once:
+Quit Steam and all games first. **Both commands keep your original shaders,
+any copies and the shaders saved while playing.**
 
-```sh
-~/.local/bin/steam-shader-guard enable --all --apply
-```
-
-This skips games with existing launch options and Steam support tools such as
-Proton. It does not copy any existing shaders. Copy those first if you want to
-reuse them. Games you install later need their own setup.
-
-## What does `--apply` mean?
-
-It means **make this command's changes**, not “turn everything on.”
-
-For `install`, `recover`, `enable`, `disable` and `uninstall`, leaving out
-`--apply` shows a plan without making changes. For example:
-
-```sh
-~/.local/bin/steam-shader-guard enable 2357570
-```
-
-You do not have to run the plan first.
-`doctor` and `scan` only check files. `steam` and `run` start programs immediately.
-
-## Check a game's saved shaders
-
-```sh
-~/.local/bin/steam-shader-guard scan 2357570
-```
-
-This checks the existing NVIDIA shader files without changing them.
-It reports whether it found stored entries with broken file positions.
-It does not copy files or set up the game.
-
-## Existing launch options
-
-To see a game's launch options, right-click it in your Steam library.
-Select **Properties**, then **General**, then **Launch Options**.
-
-Shader Guard will not overwrite that box if it already contains text.
-If it contains other launch options, the command prints the Shader Guard command
-you can add yourself.
-Keep your existing settings. If you are unsure how they fit together, leave the
-game unchanged rather than replacing them.
-
-<details>
-<summary>Adding Shader Guard to custom launch options</summary>
-
-Put Shader Guard immediately before the game's command.
-For example, if you use `gamemoderun %command%`, the result has this form:
-
-```text
-gamemoderun '/absolute/path/to/.local/bin/steam-shader-guard' run -- %command%
-```
-
-Use the actual absolute path printed by `enable`, not the example path.
-Keep only one `%command%` in the complete line.
-The `run` command sets the shader folder, then starts the game's normal command.
-Steam calls it for you after automatic setup.
-
-If your existing settings already select a custom NVIDIA cache folder, Shader
-Guard respects that choice instead of moving the cache.
-Launch options you add yourself must also be removed yourself before uninstalling.
-
-</details>
-
-## Stop using Shader Guard
-
-Fully exit Steam and any running games first.
-
-To stop using it for one game while leaving the tool installed:
+To restore one game's launch options and keep the tool and shortcut:
 
 ```sh
 ~/.local/bin/steam-shader-guard disable 2357570 --apply
 ```
 
-To undo the tool's saved game changes and remove it and its menu shortcut:
+To undo all automatic game setup and remove the tool and shortcut instead:
 
 ```sh
 ~/.local/bin/steam-shader-guard uninstall --apply
 ```
 
-**Neither command deletes your shader files.**
-The tool keeps any launch options you changed after setup.
-If changed options or a changed shortcut still use Shader Guard, it stops removal
-and tells you what needs attention. Remove manual references before trying again.
+Shader Guard keeps changes you made after setup. Remove any launch commands
+you added manually before uninstalling. If removal stops, fix the reported
+problem and rerun the command. Do not delete the program or its undo records.
 
-## Command guide
+## Troubleshooting
 
-Use `~/.local/bin/steam-shader-guard --help` for the command list.
-Use a command followed by `--help` for its options, such as `enable --help`.
+| What happened? | What to do |
+| --- | --- |
+| Steam or a game is still running | Use **Steam → Exit** and close any Wine games. Wait for background processes to finish, then retry. |
+| `doctor` can't find Steam or a game | Check that the library drive is mounted. For a custom Steam folder, try `doctor --steam-root /path/to/Steam`. Use the folder containing `steamapps` and `userdata`. |
+| Steam won't start from the shortcut | Try the `steam` command in step 5 to see the error. It looks for `/usr/bin/steam`, then `/usr/games/steam`, then native `steam` in absolute directories on `PATH`. Make sure your desktop session can find it too. `--steam-root` selects data, not the executable. |
+| Several people use Steam | Add `--account 12345678` to `enable`. Replace the number with your account's folder name under Steam's `userdata`. |
+| No saved shaders, incomplete files or too little space | Skip the copy and use `enable`. To retry the copy, use a complete NVIDIA cache and free the space shown by the preview. |
+| The Shader Guard folder already exists | Keep using it. To start over, quit Steam and all games and move the entire `games/<game-id>` folder to a backup before retrying `recover`. |
+| `disable` or `uninstall` can't read `localconfig.vdf` | Reconnect and mount the drive at the same path. Check access to the reported Steam account file, then retry. Shader Guard keeps the undo information. |
+| A changed shortcut or launch option still runs Shader Guard | Remove the manual reference, quit Steam and retry. If the shortcut cannot be removed, check write access to its folder. |
+| Shaders are still compiling | Check that you enabled this game and started a fresh session with the new shortcut. New effects and driver or game updates can still require compilation. |
+
+### Existing launch options
+
+In Steam, right-click the game and open **Properties → General → Launch Options**.
+`enable` leaves nonempty options alone and prints the command you can add.
+If you're unsure how to combine them, keep the existing options unchanged.
+
+For example, if you use `gamemoderun %command%`, replace just `%command%` with
+the line printed by `enable`. The result should look like this:
+
+```text
+gamemoderun '/absolute/path/to/.local/bin/steam-shader-guard' run -- %command%
+```
+
+Use the actual path printed by `enable` and keep exactly one `%command%`.
+If you already set a custom NVIDIA cache path, Shader Guard leaves it in use.
+Undo manual edits yourself by restoring the original launch options.
+
+## More games and commands
+
+Repeat steps 2–4 for other games. To set up **all eligible installed games**
+for the selected account, quit Steam and any games, then run:
+
+```sh
+~/.local/bin/steam-shader-guard enable --all --apply
+```
+
+This skips existing launch options and known Steam support tools such as Proton.
+It does not copy shaders. Decide about copying separately for each game before
+its first launch with Shader Guard. Games installed later need their own setup.
+
+**Preview changes:** Omit `--apply` from `install`, `recover`, `enable`,
+`disable` or `uninstall` to see the plan without writing files. A preview is
+optional. `doctor` and `scan` are read-only. `steam` and `run` start programs
+immediately.
+
+<details>
+<summary>Command reference, custom folders and JSON output</summary>
+
+Run `~/.local/bin/steam-shader-guard --help` for the command list or
+`~/.local/bin/steam-shader-guard enable --help` for game setup options.
+Replace `GAME_ID` with a number from `doctor`.
 
 | Command | Purpose |
 | --- | --- |
-| `doctor` | Check Steam and list your installed games and their IDs. |
-| `scan GAME_ID` | Check existing shader files without changing them. |
-| `recover GAME_ID --apply` | Make a checked, separate copy of reusable shaders. |
-| `install --apply` | Install the tool and the new Steam shortcut. |
-| `enable GAME_ID --apply` | Set up a game to use Shader Guard. |
-| `steam` | Start Steam through Shader Guard. |
-| `disable GAME_ID --apply` | Undo the tool's setup for one game. |
-| `uninstall --apply` | Undo saved game changes and remove the tool. |
-| `run` | Start a game through Shader Guard. Steam normally calls this for you. |
+| `install --apply` | Install or update the tool and menu shortcut. |
+| `doctor` | Check Steam and list installed games and IDs. |
+| `scan GAME_ID` | Check Steam's NVIDIA cache for broken file positions without copying. |
+| `recover GAME_ID --apply` | Make a checked, separate copy of saved shaders. |
+| `enable GAME_ID --apply` | Set the game's launch options for the selected account. |
+| `steam` | Start Steam with NVIDIA shader pre-processing disabled. |
+| `run -- GAME` | Set the game's cache and start its normal command. Steam calls this for you. |
+| `disable GAME_ID --apply` | Undo automatic setup for this game across managed accounts. |
+| `uninstall --apply` | Undo automatic setup and remove the installed files. |
 
-Replace `GAME_ID` with a number from `doctor`. Do not type `GAME_ID` literally.
-Messages explain what the tool is doing, what changed and what to do next.
-
-## Manual download
-
-Download the Linux x86-64 archive and `SHA256SUMS` from the
-[latest release](https://github.com/Xerrion/steam-shader-guard/releases/latest).
-Put both files in the same folder and open a terminal there.
-
-Check the download:
-
-```sh
-sha256sum --check --ignore-missing SHA256SUMS
-```
-
-Continue only if the archive reports **OK**. Extract it, open a terminal in the
-extracted folder, and check its contents:
-
-```sh
-sha256sum --check SHA256SUMS &&
-./steam-shader-guard install --apply
-```
-
-Stop if a checksum check fails. After installation, continue with
-[finding your game's ID](#2-find-your-games-id).
-
-The archive includes the program, guides and license notices. It does not include
-source code or build tools. GitHub offers separate source downloads.
-
-## Limits and safety
-
-- This is a workaround for
-  [ValveSoftware/steam-for-linux#13622](https://github.com/ValveSoftware/steam-for-linux/issues/13622).
-  It does not fix Steam itself.
-- It only copies data it can identify safely. Missing or ambiguous shader data
-  cannot be recreated from nothing.
-- A checksum check confirms that copied bytes match. It does not prove the NVIDIA
-  driver can use every stored shader.
-- Testing is limited. The original workaround ran on CachyOS with an RTX 5070 Ti
-  and driver 615.71.09. This release has not had broad testing across Linux
-  distributions and NVIDIA drivers. See [what we tested](https://github.com/Xerrion/steam-shader-guard/blob/main/VALIDATION.md).
-- The executable sends no reports and makes no network requests.
-  The optional installer downloads release files from GitHub.
-  Steam still uses its own network connections.
-
-<details>
-<summary>Other accounts, folders and script output</summary>
-
-### Multiple Steam accounts
-
-If the tool asks you to choose an account, use the numeric account folder under
-Steam's `userdata` folder:
-
-```sh
-~/.local/bin/steam-shader-guard enable 2357570 --account 12345678 --apply
-```
-
-Replace `12345678` with your account folder's number.
-
-### Other Steam or shader folders
-
-Use `--steam-root /path/to/Steam` if Steam is installed outside the usual locations.
-To check or copy an NVIDIA shader folder from a backup:
+`doctor`, `scan`, `recover` and `enable` accept `--steam-root /path/to/Steam`.
+For `scan` and `recover`, `--source` selects a cache directly instead. Choose
+the NVIDIA folder (usually containing `GLCache`), not the whole Steam library.
+Use your own backup from the same driver and device configuration.
 
 ```sh
 ~/.local/bin/steam-shader-guard scan 2357570 --source /path/to/backup/nvidiav1
 ~/.local/bin/steam-shader-guard recover 2357570 --source /path/to/backup/nvidiav1 --apply
 ```
 
-Choose the NVIDIA cache folder, normally containing `GLCache`, not an entire Steam
-library. Shader data belongs to a particular driver and device. Do not copy it
-between unrelated configurations or distribute someone else's cache.
-
 ### Saved files
 
 | Item | Default location |
 | --- | --- |
-| Installed tool | `~/.local/bin/steam-shader-guard` |
-| Steam menu shortcut | `~/.local/share/applications/steam-shader-guard.desktop` |
-| A game's shader files | `~/.local/share/steam-shader-guard/games/<game-id>/nvidia/` |
-| List of copied shader files and copy report | Next to the game's `nvidia` folder |
-| Information used to undo changes | `~/.local/state/steam-shader-guard/state.json` |
+| Program | `~/.local/bin/steam-shader-guard` |
+| Shortcut | `~/.local/share/applications/steam-shader-guard.desktop` |
+| Game cache | `~/.local/share/steam-shader-guard/games/<game-id>/nvidia/` |
+| Copy report and list of copied files | `recovery.json` and `readonly-names.txt` next to `nvidia/` |
+| Undo records | `~/.local/state/steam-shader-guard/state.json` |
 
-`XDG_DATA_HOME` and `XDG_STATE_HOME` select other data and settings folders.
-Unset or empty values use the defaults above.
-`SHADER_GUARD_HOME` selects an isolated home for tests without changing `HOME`.
-The game launcher requests a 12 GB NVIDIA cache unless an existing setting
-specifies another value. This is not a limit on the total folder size.
+`XDG_DATA_HOME` and `XDG_STATE_HOME` override the data and state directories.
+Unset or empty values use the defaults. `SHADER_GUARD_HOME` replaces `HOME`
+for Shader Guard's path selection in tests. Use absolute paths.
 
-Interrupted copying does not save an incomplete destination.
-A forced stop can leave a hidden `.shader-guard-*` temporary folder beside the
-destination. Remove it only after confirming no copy operation is running.
+The game launcher requests a 12 GB NVIDIA cache unless you set
+`__GL_SHADER_DISK_CACHE_SIZE`. This is not a limit on total folder size.
+A nonempty `__GL_SHADER_DISK_CACHE_PATH` outside the game's usual Steam cache
+location takes precedence over Shader Guard's cache settings.
 
-### Reports for scripts
+The copy is verified before it appears at its destination. A forced stop can
+leave a hidden `.shader-guard-*` folder beside it. Remove temporary folders
+only after confirming that no copy is running.
 
-Readable output is the default. Add `--json` to `doctor`, `scan` or `recover` for
-the detailed JSON report:
+### Scripts
+
+`doctor`, `scan` and `recover` print readable messages by default. Add `--json`
+for a JSON report on stdout. Progress goes to stderr. Setup and undo commands
+print plans and results on stdout.
 
 ```sh
 ~/.local/bin/steam-shader-guard scan 2357570 --json > scan.json
 ```
 
-Progress goes to stderr and JSON goes to stdout.
-Setup and undo commands print their plans and results on stdout.
-Invalid arguments exit with status 2 before file changes. Other errors exit
-with status 1. Repeated or unsupported options are errors.
-
-`run` and `steam` pass arguments, including `--help` and `--version`, to the
-started program. A first standalone `--` separates options from those arguments.
-Later `--` values and non-UTF-8 arguments stay unchanged.
-Steam settings keys are matched without regard to letter case.
-
-Future Steam versions may change the pre-processing control.
-To check it, look in Steam's `shader_log.txt` for
-`Replay currently disabled on NVIDIA.` after using the new shortcut.
+Invalid arguments (including repeated or unsupported options) exit with status
+2 before file changes. Other Shader Guard errors exit with status 1. `run` and
+`steam` replace the launcher with the requested program. They forward `--help`
+and `--version`. An initial standalone `--` is a separator; later `--` values
+and non-UTF-8 arguments pass through unchanged. Steam settings keys are matched
+without regard to letter case.
 
 </details>
 
-<details>
-<summary>Building, testing and publishing releases</summary>
+## Manual download
 
-These instructions are for contributors. They require a source checkout.
-Building needs Rust 1.85 or newer and Cargo.
+Download the Linux x86-64 `.tar.gz` archive and `SHA256SUMS` from the
+[latest release](https://github.com/Xerrion/steam-shader-guard/releases/latest).
+Put both in an empty folder, open a terminal there and run:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+**Continue only if the archive itself reports `OK`.** Extract it and open a
+terminal in the extracted folder. Check the contents and install:
+
+```sh
+sha256sum --check SHA256SUMS &&
+./steam-shader-guard install --apply
+```
+
+Stop if either check fails. After installation, continue with
+[step 2](#2-find-your-games-id). The archive includes the program, guides and
+license notices. GitHub offers source code separately.
+
+## What has been tested?
+
+This is a workaround for [Steam issue #13622](https://github.com/ValveSoftware/steam-for-linux/issues/13622),
+not a fix from Valve or NVIDIA. Future Steam versions may change the replay setting.
+The original workaround ran on CachyOS with an RTX 5070 Ti and driver 615.71.09.
+The portable program has not had a controlled gameplay or FPS benchmark.
+AMD and Intel caches and transfers between driver versions are not supported.
+
+In a [manual Overwatch 2 experiment](https://github.com/Xerrion/steam-shader-guard/issues/7),
+the game wrote less cache data on relaunch, but shader threads remained active.
+The [diagnostic follow-up](https://github.com/Xerrion/steam-shader-guard/issues/7#issuecomment-6384643050)
+found different records with matching keys. **The reporter did not test the
+Shader Guard executable.** Verifying a copy cannot prove the driver will use
+it. Missing or ambiguous data cannot be reconstructed reliably. See the
+[validation notes](https://github.com/Xerrion/steam-shader-guard/blob/main/VALIDATION.md)
+for test coverage and limitations.
+
+The program sends no reports and makes no network requests. The optional
+installer downloads from GitHub. Steam still makes its own network connections.
+
+<details>
+<summary>For contributors: building, testing and publishing releases</summary>
+
+Use a Linux source checkout with Cargo and Rust 1.85 or newer. Tests use
+temporary folders, not your Steam settings, and need no GPU. Run CLI tests as
+a non-root user without Steam or Wine processes in the same process namespace.
 
 ```sh
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo build --release --locked
+```
+
+Where unprivileged user and PID namespaces are available, you can isolate tests:
+
+```sh
+unshare --user --map-current-user --pid --fork --mount-proc cargo test --locked
 ```
 
 For the static Linux x86-64 executable:
@@ -365,33 +305,20 @@ rustup target add x86_64-unknown-linux-musl
 cargo build --release --locked --target x86_64-unknown-linux-musl
 ```
 
-Tests use temporary folders, not your Steam settings, and do not need a GPU.
-CLI tests need a non-root user and no Steam or Wine processes in their process
-namespace. Where unprivileged user/PID namespaces are available:
-
-```sh
-unshare --user --map-current-user --pid --fork --mount-proc cargo test --locked
-```
-
-CI checks formatting, Clippy, Rust tests, installer syntax and Python tooling tests.
-It runs Rust 1.99.0 on GNU and musl x86-64 Linux for pull requests, pushes to
-`main` and manual runs. The declared Rust 1.85 minimum is not tested in CI.
+CI checks the Rust 1.85 minimum on Linux. It runs Rust 1.99.0 tests on GNU and
+musl x86-64 Linux and checks formatting, Clippy, installer syntax and Python
+tooling. CI runs on pull requests, pushes to `main` and manual requests.
 
 ### Releases
 
-A tag matching the package version, such as `v0.2.0`, publishes a release after
-CI passes. Update the manifest, lockfile, changelog and relevant notices first.
-Prerelease tags such as `v0.2.0-rc.1` require the matching manifest version.
-They are not marked as the latest stable release.
-Release reruns do not overwrite existing releases.
+Update the manifest, lockfile, changelog and relevant notices first. Push a tag
+matching the package version (for example `v0.2.0`) to trigger CI and release
+publication. A prerelease such as `v0.2.0-rc.1` also needs a matching manifest
+version and is not marked as the latest stable release. Reruns do not overwrite
+existing releases.
 
-Packages contain a static executable, documentation and license notices.
-The release provides a versioned archive, the standalone `steam-shader-guard`
-executable and `SHA256SUMS`. The installer checks this standalone download.
-The packager checks executable linking and version information and generates
-fresh checksums for downloads and archive contents.
-
-To test packaging locally, use Python 3.11+ and `readelf` from binutils:
+To package locally, use Python 3.11+ and `readelf` from binutils. Replace
+`v0.2.0` with the matching tag:
 
 ```sh
 rustup toolchain install 1.99.0 --profile minimal --target x86_64-unknown-linux-musl
@@ -399,9 +326,10 @@ python3 -m unittest discover -s tests -p 'test_*.py' -v
 RUSTUP_TOOLCHAIN=1.99.0 python3 scripts/release.py package v0.2.0
 ```
 
-Replace `v0.2.0` with the package version. Files appear under `dist/`.
-Packaging does not create a tag or publish a release.
-Only the final publication job has repository write permissions.
+Packaging checks static linking and the executable's version. It creates a
+versioned archive, a standalone `steam-shader-guard` for the installer and
+`SHA256SUMS` under `dist/`, with separate checksums inside the archive. It does
+not tag or publish. Only the final publication job has repository write access.
 External workflow actions are pinned to commit hashes.
 
 </details>
@@ -409,7 +337,6 @@ External workflow actions are pinned to commit hashes.
 ## License
 
 MIT. See [LICENSE](LICENSE) and [dependency notices](THIRD_PARTY_NOTICES.md).
-The code is original and uses these
-[cache-format notes](https://github.com/therontarigo/nvcachetools/blob/main/format.txt)
-as documentation. This project is not affiliated with Valve or NVIDIA.
-Downloads contain no personal Steam settings, shader data or recordings.
+The original code uses these [cache-format notes](https://github.com/therontarigo/nvcachetools/blob/main/format.txt)
+as documentation. This project is not affiliated with Valve or NVIDIA. Downloads
+contain no personal Steam settings, shader data or recordings.
